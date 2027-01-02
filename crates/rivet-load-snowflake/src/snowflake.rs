@@ -3,7 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::host_env::EnvVar;
 use crate::load::TargetLoader;
-use crate::load::target::Warehouse as _;
+use crate::load::target::{TypeClash, Warehouse as _};
 use crate::snowflake_rest::SnowflakeApi;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::Result;
@@ -370,6 +370,27 @@ impl TargetLoader for SnowflakeLoader {
         Ok((total, matched))
     }
 
+    fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        let answer = self.run_sql(&self.build_held_types_sql(names))?;
+        read_held_types(&answer, names).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "column type probe ran but its answer was not one row of JSON_ and TEXT_ per table",
+            )
+        })
+    }
+
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        Ok(text_cells(
+            &self.run_sql(&self.build_column_names_sql(table))?,
+            "COLUMN_",
+        ))
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
+    }
+
     fn row_count(&self, table: &str) -> Result<u64> {
         let sql = format!(
             "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
@@ -649,6 +670,49 @@ impl SnowflakeLoader {
                 "COUNT_IF(TABLE_TYPE NOT IN ('BASE TABLE', 'VIEW'))",
                 "COUNT(CASE WHEN TABLE_TYPE NOT IN ('BASE TABLE', 'VIEW') THEN 1 END)"
             ),
+        )
+    }
+
+    /// Probe returning, for each table among `names`, its `VARIANT` columns as `JSON_` and its text columns as `TEXT_`, comma-separated.
+    fn build_held_types_sql(&self, names: &[String]) -> String {
+        let list = names
+            .iter()
+            .map(|n| format!("UPPER('{n}')"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
+             USE WAREHOUSE {wh};\n\
+             SELECT C.TABLE_NAME AS TABLE_, \
+             LISTAGG(CASE WHEN C.DATA_TYPE = 'VARIANT' THEN C.COLUMN_NAME END, ',') AS JSON_, \
+             LISTAGG(CASE WHEN C.DATA_TYPE = 'TEXT' THEN C.COLUMN_NAME END, ',') AS TEXT_ \
+             FROM {db}.INFORMATION_SCHEMA.COLUMNS C \
+             JOIN {db}.INFORMATION_SCHEMA.TABLES T \
+             ON T.TABLE_SCHEMA = C.TABLE_SCHEMA AND T.TABLE_NAME = C.TABLE_NAME \
+             WHERE C.TABLE_SCHEMA = UPPER('{sc}') AND T.TABLE_TYPE = 'BASE TABLE' \
+             AND C.TABLE_NAME IN ({list}) GROUP BY C.TABLE_NAME;",
+            tag = self.query_tag(names.last().map_or("", String::as_str)),
+            wh = self.warehouse,
+            db = self.database,
+            sc = self.schema,
+        )
+    }
+
+    /// The `COLUMN_` names of the base table `table`; no row for a view or a free name.
+    fn build_column_names_sql(&self, table: &str) -> String {
+        format!(
+            "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
+             USE WAREHOUSE {wh};\n\
+             SELECT C.COLUMN_NAME AS COLUMN_ \
+             FROM {db}.INFORMATION_SCHEMA.COLUMNS C \
+             JOIN {db}.INFORMATION_SCHEMA.TABLES T \
+             ON T.TABLE_SCHEMA = C.TABLE_SCHEMA AND T.TABLE_NAME = C.TABLE_NAME \
+             WHERE C.TABLE_SCHEMA = UPPER('{sc}') AND C.TABLE_NAME = UPPER('{table}') \
+             AND T.TABLE_TYPE = 'BASE TABLE';",
+            tag = self.query_tag(table),
+            wh = self.warehouse,
+            db = self.database,
+            sc = self.schema,
         )
     }
 
@@ -1024,6 +1088,38 @@ fn extract_named(value: &serde_json::Value, key: &str) -> Option<u64> {
     None
 }
 
+/// The columns [`SnowflakeLoader::build_held_types_sql`] answered with, each under the name of `names` it was asked by.
+fn read_held_types(
+    answer: &serde_json::Value,
+    names: &[String],
+) -> Option<Vec<crate::load::HeldType>> {
+    let rows = answer.as_array()?.last()?.as_array()?;
+    let mut held = Vec::new();
+    for row in rows {
+        let stored = row.get("TABLE_")?.as_str()?;
+        let table = names.iter().find(|n| n.eq_ignore_ascii_case(stored))?;
+        for (key, ty) in [("JSON_", SfType::Variant), ("TEXT_", SfType::Text)] {
+            let listed = row.get(key)?.as_str().unwrap_or_default();
+            held.extend(listed.split(',').filter(|c| !c.is_empty()).map(|column| {
+                crate::load::HeldType {
+                    table: table.clone(),
+                    column: column.to_string(),
+                    held: ty.clone().into(),
+                }
+            }));
+        }
+    }
+    Some(held)
+}
+
+/// The text of every cell under `key`, in the order of the answer.
+fn text_cells(value: &serde_json::Value, key: &str) -> Vec<String> {
+    let blocks = value.as_array().into_iter().flatten();
+    let rows = blocks.filter_map(serde_json::Value::as_array).flatten();
+    rows.filter_map(|row| Some(row.get(key)?.as_str()?.to_string()))
+        .collect()
+}
+
 /// The Snowflake target.
 #[derive(Debug)]
 pub struct Snowflake;
@@ -1134,6 +1230,18 @@ impl crate::load::target::Warehouse for Snowflake {
             table.to_string(),
             table.to_uppercase()
         )
+    }
+
+    fn type_clash(&self, writes: &TargetType, held: &TargetType) -> Option<TypeClash> {
+        use SfType::{LongText, Text, Varchar, Variant};
+        let (TargetType::Snowflake(writes), TargetType::Snowflake(held)) = (writes, held) else {
+            return None;
+        };
+        match (writes, held) {
+            (Text | LongText | Varchar, Variant) => Some(TypeClash::TextIntoJson),
+            (Variant, Text | LongText | Varchar) => Some(TypeClash::JsonIntoText),
+            _ => None,
+        }
     }
 
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {
@@ -1295,6 +1403,24 @@ mod tests {
         staging_table,
     };
     use crate::types::target::{SfType, TargetColumnSpec, TargetStatus};
+
+    /// Every spelling of text clashes with VARIANT in both directions, and nothing else does.
+    #[test]
+    fn text_and_variant_cannot_share_a_snowflake_column() {
+        use crate::load::target::TypeClash::{JsonIntoText, TextIntoJson};
+        use crate::load::target::Warehouse as _;
+        let clash = |writes: SfType, held: SfType| {
+            crate::snowflake::Snowflake.type_clash(&writes.into(), &held.into())
+        };
+        for text in [SfType::Text, SfType::LongText, SfType::Varchar] {
+            assert_eq!(clash(text.clone(), SfType::Variant), Some(TextIntoJson));
+            assert_eq!(clash(SfType::Variant, text), Some(JsonIntoText));
+        }
+        assert_eq!(clash(SfType::LongText, SfType::Text), None);
+        assert_eq!(clash(SfType::Variant, SfType::Variant), None);
+        assert_eq!(clash(SfType::Array, SfType::Variant), None);
+        assert_eq!(clash(SfType::Text, SfType::Binary), None);
+    }
 
     fn spec(name: &str, ty: SfType) -> TargetColumnSpec {
         TargetColumnSpec {
@@ -1663,6 +1789,53 @@ mod tests {
             sql.contains("(SELECT 1 FROM DB.SC.\"ORDERS__CHANGES\" LIMIT 1)"),
             "and it must ask the change log for any row, a baseline's too: {sql}"
         );
+    }
+
+    /// The JSON and text columns of every asked table come from one statement over base tables, and an answer of another shape is no answer.
+    #[test]
+    fn the_type_of_each_json_and_text_column_is_read_from_the_catalog() {
+        use crate::types::target::SfType::{Text, Variant};
+        let names = ["Orders__changes", "Orders"].map(String::from);
+        let asked = |row: &str| {
+            let there = Stand::scripted(&[("AS JSON_", 0, &answer(row), "")]);
+            (there.loader().held_types(&names), there.sent())
+        };
+        let (held, sent) = asked(r#"{"TABLE_":"ORDERS","JSON_":"DOC,META","TEXT_":"NOTE"}"#);
+        let held: Vec<_> = held
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.table, h.column, h.held))
+            .collect();
+        let of = |column: &str, ty| {
+            (
+                "Orders".to_string(),
+                column.to_string(),
+                crate::types::target::TargetType::from(ty),
+            )
+        };
+        assert_eq!(
+            held,
+            [of("DOC", Variant), of("META", Variant), of("NOTE", Text)]
+        );
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        for part in [
+            "DATA_TYPE = 'VARIANT'",
+            "DATA_TYPE = 'TEXT'",
+            "T.TABLE_TYPE = 'BASE TABLE'",
+            "C.TABLE_NAME IN (UPPER('Orders__changes'), UPPER('Orders'))",
+        ] {
+            assert!(sent[0].contains(part), "{}", sent[0]);
+        }
+        let nulls = asked(r#"{"TABLE_":"ORDERS","JSON_":null,"TEXT_":""}"#).0;
+        assert_eq!(nulls.unwrap(), []);
+        for odd in [
+            r#"{"TABLE_":"OTHER","JSON_":"A","TEXT_":""}"#,
+            r#"{"N_":1}"#,
+        ] {
+            let refused = asked(odd).0.unwrap_err();
+            let code = crate::error::error_code(&refused);
+            assert_eq!(code, Some("RIVET_LOAD_WAREHOUSE_ANSWER_UNREADABLE"));
+        }
     }
 
     #[test]
@@ -2216,6 +2389,23 @@ mod tests {
                 .create_view("orders", "CREATE OR REPLACE VIEW v AS SELECT 1")
                 .is_err()
         );
+    }
+
+    /// The column names are asked of a base table alone and read from every row of the answer.
+    #[test]
+    fn the_columns_of_a_table_are_read_by_name() {
+        let answer = r#"[[{"COLUMN_": "ID"}, {"COLUMN_": "V"}]]"#;
+        let stand = Stand::scripted(&[("AS COLUMN_", 0, answer, "")]);
+        let loader = stand.loader();
+        assert_eq!(loader.column_names("orders").unwrap(), ["ID", "V"]);
+        assert!(loader.same_column("ID", "id") && !loader.same_column("ID", "V"));
+        let sql = loader.build_column_names_sql("orders");
+        for part in [
+            "C.TABLE_SCHEMA = UPPER('SC') AND C.TABLE_NAME = UPPER('orders')",
+            "T.TABLE_TYPE = 'BASE TABLE'",
+        ] {
+            assert!(sql.contains(part), "{sql}");
+        }
     }
 
     #[test]

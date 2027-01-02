@@ -142,7 +142,9 @@ mod tests {
     #[test]
     fn the_progress_key_carries_every_identity_part_of_the_plan() {
         let mut plan = incremental_plan("orders");
-        plan.base_query = "SELECT id, updated_at FROM \"shop\".\"orders_src\" WHERE id > 0".into();
+        plan.base_query = crate::sql::Statement::in_test(
+            "SELECT id, updated_at FROM \"shop\".\"orders_src\" WHERE id > 0",
+        );
         let key = plan.progress_key();
         assert_eq!(key.export_name, "orders");
         assert_eq!(key.source, "postgres://127.0.0.1:9999/nonexistent");
@@ -163,7 +165,7 @@ mod tests {
         assert!(!key.continues_high_water, "a crash-recovery keyset");
 
         plan.strategy = ExtractionStrategy::Snapshot;
-        plan.base_query = "SELECT 1".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT 1");
         let key = plan.progress_key();
         assert_eq!((key.stream.as_str(), key.column), ("", None));
     }
@@ -172,7 +174,9 @@ mod tests {
     fn finalize_with_cursor_only_advances_state_cursor() {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = incremental_plan("orders");
-        plan.base_query = "SELECT id, updated_at FROM \"shop\".\"orders_src\" WHERE id > 0".into();
+        plan.base_query = crate::sql::Statement::in_test(
+            "SELECT id, updated_at FROM \"shop\".\"orders_src\" WHERE id > 0",
+        );
         let summary = test_summary(&plan, "run-1");
 
         RunStore::finalize(&state, &plan, &summary)

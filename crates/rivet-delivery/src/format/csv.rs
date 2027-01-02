@@ -496,7 +496,6 @@ fn count_csv_records(path: &Path) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use crate::error::codes;
     use crate::format::csv::{CsvFormat, csv_serializable, write_csv_value};
     use arrow::array::types::Int32Type;
     use arrow::array::{
@@ -527,6 +526,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_part_whose_last_bytes_do_not_fit_is_refused() {
+        use crate::error::codes;
         use crate::format::Format as _;
         let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
         let full = std::fs::File::options()

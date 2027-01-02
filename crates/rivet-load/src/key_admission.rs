@@ -53,10 +53,10 @@ pub(crate) fn admit_load_keys(
             "export `{export}`: the incremental load orders its current-state view by cursor \
              column `{}`, a `{}` in the source that lands as text; text orders `99` after \
              `100`, so a row updated across a digit boundary would keep its stale version in \
-             the view. Declare `{}` under the export's `columns:` with a numeric type \
-             (`int64` or `decimal(p,s)`), or cast it in the export's `query:`, then run the \
+             the view. Declare `{}` under the export's `columns:` as a `decimal(p,s)` that holds \
+             its values (`decimal(20,0)` for whole numbers), or cast it in the export's `query:`, then run the \
              export again and reload. If the table was already loaded, first drop its change \
-             log and its view and run `rivet state reset --export {export}`: a loaded column \
+             log and its view and run `rivet state reset -c <config> --export {export}`: a loaded column \
              keeps its type",
             col.column,
             col.source_type,
@@ -76,7 +76,7 @@ pub(crate) fn admit_load_keys(
              only below it would collapse into one in the current-state view. Declare `{}` \
              under the export's `columns:` as `timestamp_ns` (`timestamp_tz_ns` for a zoned \
              column) to keep every digit, or name a `pk:` that does not depend on it, then run \
-             `rivet state reset --export {export}` and the export again, and reload: parts \
+             `rivet state reset -c <config> --export {export}` and the export again, and reload: parts \
              already extracted hold microseconds. If the table was already loaded, first drop \
              its change log and its view: a loaded column keeps its type",
             col.column,
@@ -140,7 +140,11 @@ mod tests {
             "interval",
             "interval day to second",
         ] {
-            for ty in [RivetType::String, RivetType::Text] {
+            let unsupported = RivetType::Unsupported {
+                native_type: native.into(),
+                reason: String::new(),
+            };
+            for ty in [RivetType::String, RivetType::Text, unsupported] {
                 assert_eq!(
                     KeyLanding::of(&mapping(native, ty.clone()), false),
                     KeyLanding::NumberAsText,
@@ -254,10 +258,10 @@ mod tests {
             "export `e`: the incremental load orders its current-state view by cursor column \
              `VER`, a `number` in the source that lands as text; text orders `99` after `100`, \
              so a row updated across a digit boundary would keep its stale version in the view. \
-             Declare `VER` under the export's `columns:` with a numeric type (`int64` or \
-             `decimal(p,s)`), or cast it in the export's `query:`, then run the export again \
+             Declare `VER` under the export's `columns:` as a `decimal(p,s)` that \
+             holds its values (`decimal(20,0)` for whole numbers), or cast it in the export's `query:`, then run the export again \
              and reload. If the table was already loaded, first drop its change log and its \
-             view and run `rivet state reset --export e`: a loaded column keeps its type"
+             view and run `rivet state reset -c <config> --export e`: a loaded column keeps its type"
         );
         for mode in [LoadMode::Full, LoadMode::Cdc] {
             admit_load_keys("e", mode, Some("VER"), &pk, &cols)
@@ -291,7 +295,7 @@ mod tests {
                  differ only below it would collapse into one in the current-state view. \
                  Declare `at` under the export's `columns:` as `timestamp_ns` \
                  (`timestamp_tz_ns` for a zoned column) to keep every digit, or name a `pk:` \
-                 that does not depend on it, then run `rivet state reset --export e` and the \
+                 that does not depend on it, then run `rivet state reset -c <config> --export e` and the \
                  export again, and reload: parts already extracted hold microseconds. If the \
                  table was already loaded, first drop its change log and its view: a loaded \
                  column keeps its type",

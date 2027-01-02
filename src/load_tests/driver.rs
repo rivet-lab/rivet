@@ -203,9 +203,6 @@ impl renamed::RenameControl for FakeLoader {
         self.wrote(format!("rename {table} {from} {to}"));
         Ok(())
     }
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a == b
-    }
 }
 
 /// What the fake warehouse holds.
@@ -219,6 +216,12 @@ pub(crate) struct Held {
     prior_changes: bool,
     /// Whether a table that takes merges says rivet made it; no such table when unset.
     says_rivets: Option<bool>,
+    /// The typed columns of its tables.
+    pub(crate) types: Vec<crate::load::HeldType>,
+    /// Whether the target takes two column names that differ only in letter case for one.
+    folds_names: bool,
+    /// Whether the target renames no column, whatever it holds.
+    renames_nothing: bool,
 }
 
 /// What the load asked of the fake.
@@ -263,6 +266,18 @@ impl FakeLoader {
     /// A loader of a target that takes merges, whose tables say rivet made them.
     pub(crate) fn that_merges(mut self) -> Self {
         self.held.says_rivets = Some(true);
+        self
+    }
+
+    /// A loader of a target that renames no column.
+    pub(crate) fn that_renames_nothing(mut self) -> Self {
+        self.held.renames_nothing = true;
+        self
+    }
+
+    /// A loader of a target that does not tell column names apart by letter case.
+    pub(crate) fn that_folds_column_names(mut self) -> Self {
+        self.held.folds_names = true;
         self
     }
 
@@ -378,7 +393,7 @@ impl TargetLoader for FakeLoader {
     }
 
     fn renames(&self) -> Option<&dyn renamed::RenameControl> {
-        if self.columns.is_empty() {
+        if self.columns.is_empty() || self.held.renames_nothing {
             None
         } else {
             Some(self)
@@ -414,6 +429,18 @@ impl TargetLoader for FakeLoader {
         self.seen.overlap_asked.borrow_mut().push(names.join(","));
         let n = u64::try_from(names.len()).unwrap();
         Ok(self.held.overlap.unwrap_or((n, n)))
+    }
+    fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        let of_named = |held: &&crate::load::HeldType| names.contains(&held.table);
+        Ok(self.held.types.iter().filter(of_named).cloned().collect())
+    }
+
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        let held = self.columns.get(table).into_iter().flatten();
+        Ok(held.map(|c| c.name.clone()).collect())
+    }
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a == b || (self.held.folds_names && a.eq_ignore_ascii_case(b))
     }
     fn row_count(&self, table: &str) -> Result<u64> {
         Ok(self.held.counts.borrow().get(table).copied().unwrap_or(0))
@@ -921,24 +948,16 @@ fn a_table_rivet_did_not_load_is_not_taken_over() {
     assert!(calls(&f).is_empty(), "nothing renamed or appended");
 }
 
+/// A ledger that cannot answer stops a load before the warehouse is touched.
 #[test]
-fn without_a_ledger_the_table_is_taken_over_on_its_shape() {
-    let f = full_load_left(5);
-    load_incremental_as(&f, Ownership::Unknown).unwrap();
-    assert_eq!(calls(&f), ["adopt t", "append t"]);
-}
-
-/// A ledger that cannot ANSWER is not a ledger that is ABSENT.
-#[test]
-fn an_unreadable_ledger_refuses_where_an_absent_one_proceeds() {
+fn an_unreadable_ledger_refuses_every_load_over_a_table() {
     let f = full_load_left(5);
     let err = load_incremental_as(&f, Ownership::Unreadable)
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("NOT the stateless case"),
-        "the refusal must distinguish the two empty answers, or it reads as the \
-         stateless note it replaced: {err}"
+        err.contains("the load ledger could not be read"),
+        "the refusal must name the ledger, not the table's owner: {err}"
     );
     assert!(
         calls(&f).is_empty(),
@@ -970,7 +989,6 @@ fn a_full_load_overwrites_its_own_table_and_refuses_the_rest() {
     );
 
     full_load(&full_load_left(5), Ownership::Own).unwrap();
-    full_load(&full_load_left(5), Ownership::Unknown).unwrap();
 
     let reshaped = FakeLoader {
         log: FakeLog {
@@ -1035,6 +1053,36 @@ fn an_adopted_table_is_compared_by_the_exports_columns_without_the_meta_ones() {
     specs.extend(cdc::meta_column_specs(&crate::bigquery::BigQuery));
     assert!(adoptable(&f, "t", &specs, Ownership::Own).unwrap());
     assert_eq!(*f.seen.overlap_asked.borrow(), ["id"]);
+}
+
+/// A column the table to adopt lacks is let through only when the runs tell its older value.
+#[test]
+fn an_adopted_table_may_lack_a_column_whose_older_value_is_told() {
+    let column = |name: &str, fill: Option<&str>| TargetColumnSpec {
+        column_name: name.into(),
+        fill: fill.map(|v| crate::types::FillValue::Text(v.into())),
+        ..spec_ok().remove(0)
+    };
+    let held = |name: &str| rivet_load::facade::load::renamed::HeldColumn {
+        name: name.into(),
+        lays_out: false,
+    };
+    let adopts = |specs: &[TargetColumnSpec], overlap: (u64, u64)| {
+        let mut f = full_load_left(5).with_columns("t", vec![held("id"), held("n")]);
+        f.held.overlap = Some(overlap);
+        adoptable(&f, "t", specs, Ownership::Own)
+    };
+    let (id, n) = (column("id", None), column("n", Some("1")));
+    let told = [id.clone(), n.clone(), column("d", Some("7"))];
+    assert!(adopts(&told, (2, 2)).unwrap());
+    for (specs, overlap) in [
+        (&told[..], (3, 2)),
+        (&[id.clone(), n, column("d", None)], (2, 2)),
+        (&[id, column("d", None), column("e", Some("7"))], (2, 1)),
+    ] {
+        let err = adopts(specs, overlap).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH", 5);
+    }
 }
 
 /// A target table name is spliced into DDL: each dotted part must be a plain identifier.
@@ -1108,6 +1156,24 @@ fn a_full_load_table_with_other_columns_is_refused_untouched() {
         "{err}"
     );
     assert!(calls(&f).is_empty(), "nothing renamed or appended");
+}
+
+#[test]
+fn a_second_baseline_is_refused_only_over_a_log_that_holds_changes() {
+    for (prior_changes, want) in [
+        (true, Some("RIVET_LOAD_REBASELINE_OVER_CHANGES")),
+        (false, None),
+    ] {
+        let f = FakeLoader {
+            held: Held {
+                prior_changes,
+                ..full_load_left(5).held
+            },
+            ..full_load_left(5)
+        };
+        let told = crate::load::orchestrate::refuse_a_second_baseline(&f, "t");
+        assert_eq!(told.err().and_then(|e| crate::error::error_code(&e)), want);
+    }
 }
 
 #[test]
@@ -1186,6 +1252,16 @@ fn a_rename_that_loses_rows_is_reported() {
         }
         fn column_overlap(&self, t: &str, n: &[&str]) -> Result<(u64, u64)> {
             self.0.column_overlap(t, n)
+        }
+        fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+            self.0.held_types(names)
+        }
+
+        fn column_names(&self, t: &str) -> Result<Vec<String>> {
+            self.0.column_names(t)
+        }
+        fn same_column(&self, a: &str, b: &str) -> bool {
+            self.0.same_column(a, b)
         }
         fn row_count(&self, t: &str) -> Result<u64> {
             Ok(self.0.row_count(t)? - u64::from(t.ends_with("__changes")))
@@ -1397,17 +1473,15 @@ fn an_append_onto_a_name_the_ledger_has_no_record_of_is_refused_untouched() {
     );
 }
 
-/// The same targets under a ledger that vouches for them, or under none, load as before.
+/// The same targets under a ledger that vouches for them load as before.
 #[test]
 fn an_append_onto_its_own_names_or_free_ones_is_unchanged() {
     let landed = vec!["append t".to_string(), "view t".to_string()];
     for dialect in DIALECTS {
-        for ownership in [Ownership::Own, Ownership::Unknown] {
-            for (label, at_table, at_log) in append_targets() {
-                for (driver, f, out) in appends_over(dialect, at_table, at_log, ownership.clone()) {
-                    out.unwrap_or_else(|e| panic!("{driver} {label} {ownership:?}: {e:#}"));
-                    assert_eq!(*f.writes().borrow(), landed, "{driver} {label}");
-                }
+        for (label, at_table, at_log) in append_targets() {
+            for (driver, f, out) in appends_over(dialect, at_table, at_log, Ownership::Own) {
+                out.unwrap_or_else(|e| panic!("{driver} {label}: {e:#}"));
+                assert_eq!(*f.writes().borrow(), landed, "{driver} {label}");
             }
         }
         for ownership in [Ownership::Foreign, Ownership::Unreadable] {
@@ -1484,14 +1558,12 @@ fn the_pre_write_question_names_the_object_the_verb_and_the_way_out() {
     assert!(
         unreadable.starts_with(
             "refusing to append to `db.t__changes`: it exists, and the load ledger could \
-             not be read to confirm rivet loaded it."
+             not be read to confirm rivet loaded it, so"
         ),
         "{unreadable}"
     );
-    for vouched in [Ownership::Own, Ownership::Unknown] {
-        ensure_target_own(&FakeLoader::probe_fails("503"), "t", true, vouched)
-            .expect("a ledger that vouches, or none at all, costs no warehouse probe");
-    }
+    ensure_target_own(&FakeLoader::probe_fails("503"), "t", true, Ownership::Own)
+        .expect("a ledger that vouches costs no warehouse probe");
     assert!(
         ensure_target_own(
             &FakeLoader::probe_fails("503"),
@@ -1558,12 +1630,10 @@ fn a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused(
             assert!(f.writes().borrow().is_empty(), "{name} {ownership:?}");
         }
     }
-    for ownership in [Ownership::Own, Ownership::Unknown] {
-        for name in ["t", "t__changes"] {
-            let f = fake(name);
-            buffer(&f, ownership.clone()).unwrap();
-            assert_eq!(*f.writes().borrow(), ["append t"], "{name} {ownership:?}");
-        }
+    for name in ["t", "t__changes"] {
+        let f = fake(name);
+        buffer(&f, Ownership::Own).unwrap();
+        assert_eq!(*f.writes().borrow(), ["append t"], "{name}");
     }
     let free = FakeLoader {
         rows: 3,
@@ -2213,6 +2283,7 @@ fn a_snowflake_decimal_past_scale_37_is_refused_before_any_write() {
                 rivet_type: &rivet_type,
                 arrow_type: None,
                 fidelity: crate::types::derive_fidelity(&rivet_type),
+                declared_json: false,
             },
         ),
     ];

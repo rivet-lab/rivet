@@ -63,7 +63,7 @@ from . import readiness, stand_health
 from .cloud_replay import Player
 from .core import ROOT, Ledger, SkipCause, Proc, checked_exports, isolate_state_db, rivet_bin, run, run_lanes, server_of, strategy_lines
 from .red_axes import SourceEngine
-from .upgrade_matrix import UNIT_REMEDY, settle_unit, unit_recorded
+from .upgrade_matrix import UNIT_REMEDY, settle_unit, unit_asked
 
 __all__ = ["verify_upgrade_from_field_state", "COMPATIBILITY_FLOOR", "ACCEPTED_DIFFERENCES"]
 
@@ -890,13 +890,16 @@ def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engin
             cfg.write_text(text)
             state = state_url or str(e.dir / ".rivet_state.db")
             live, cycle, pulls = list(tables), 0, 0
-            unit = UNIT_REMEDY["stream"] if unit_recorded(engine, _key(olds[0][0])) else None
+            def asked_of(ver: str | None) -> dict[str, str] | None:
+                """The `columns:` the release `ver`, or this build (None), must ask for over the first release's state."""
+                return unit_asked(engine, "stream", _key(olds[0][0]), _key(ver) if ver else None)
+
+            unit = asked_of(None)
             remedied: dict[str, str] = {}
 
             def settled(binary: Path, ver: str | None, verb: str) -> Proc:
-                """`verb` by the release `ver` or by this build (None), declaring the unit a build that delivers nanoseconds asks for."""
-                asks = ver is None or not unit_recorded(engine, _key(ver))
-                p, got = settle_unit(lambda: e.rivet(binary, verb, "-c", "c.yaml"), cfg, unit if asks else None)
+                """`verb` by the release `ver` or by this build (None), declaring the recorded unit where it must ask for it."""
+                p, got = settle_unit(lambda: e.rivet(binary, verb, "-c", "c.yaml"), cfg, asked_of(ver))
                 remedied.update(got)
                 return p
 
@@ -1704,7 +1707,7 @@ def _self_test() -> None:
                 return Proc([], 5 if refused else 0, "", refusal if refused else "")
 
         def settled(verb: str) -> Proc:
-            return settle_unit(lambda: _Cfg().rivet(rivet_bin(), verb), cfgp, UNIT_REMEDY["stream"])[0]
+            return settle_unit(lambda: _Cfg().rivet(rivet_bin(), verb), cfgp, UNIT_REMEDY["us"]["stream"])[0]
 
         rec = _Rows()
         config_row(rec, r, "n", _Cfg(), "0.1.0", Path("old"))
